@@ -1,0 +1,712 @@
+-- StarterPlayer > StarterPlayerScripts (LocalScript)
+-- Purple world: chams, swirl sky, glossy floor, hit wave + ground wave
+-- + Liquid Glass Dark Purple control panel (drag the title, press K to hide/show)
+-- + Aim assist (Aimbot + Silent Aim hook)
+-- TIP: Lighting > Technology = Future in Studio for the best reflections
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local Debris = game:GetService("Debris")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+
+-- ===== STATE =====
+local S = {
+	Chams = true, HitFX = true, Ripples = true, Sky = true, Floor = true,
+	Aimbot = false, SilentAim = false,
+}
+local CFG = {
+	HitWaveSize = 16, GroundWaveSize = 34, DebrisCount = 10, RippleRate = 0.35,
+	ChamFillTransparency = 0.25,
+	ChamsKey = Enum.KeyCode.RightShift, DemoKey = Enum.KeyCode.F, GuiKey = Enum.KeyCode.K,
+}
+
+-- ===== THEME (everything derives from one hue) =====
+local T = {}
+local themeListeners = {}
+local emitters = {}      -- {emitter, kind}
+local floorParts = {}    -- part -> original props
+local atm, cc
+
+local function applyThemeColors(h)
+	T.Hue = h
+	T.Accent = Color3.fromHSV(h, 0.65, 1)
+	T.Light = Color3.fromHSV(h, 0.28, 1)
+	T.Dark = Color3.fromHSV(h, 0.85, 0.14)
+	T.Floor = Color3.fromHSV(h, 0.7, 0.30)
+end
+
+local function setHue(h)
+	applyThemeColors(h)
+	Lighting.Ambient = Color3.fromHSV(h, 0.45, 0.6)
+	Lighting.OutdoorAmbient = Color3.fromHSV(h, 0.45, 0.65)
+	Lighting.ColorShift_Top = T.Accent
+	Lighting.FogColor = Color3.fromHSV(h, 0.7, 0.35)
+	if atm then
+		atm.Color = Color3.fromHSV(h, 0.6, 0.85)
+		atm.Decay = Color3.fromHSV(h, 0.8, 0.45)
+	end
+	if cc then cc.TintColor = Color3.fromHSV(h, 0.18, 1) end
+	for _, e in ipairs(emitters) do
+		local c = (e[2] == "main" and T.Accent) or (e[2] == "light" and T.Light) or T.Dark
+		e[1].Color = ColorSequence.new(c)
+	end
+	if S.Floor then
+		for p in pairs(floorParts) do p.Color = T.Floor end
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local ch = plr.Character
+		if ch then
+			local hl = ch:FindFirstChild("ChamHighlight")
+			if hl then hl.FillColor, hl.OutlineColor = T.Accent, T.Light end
+			local gl = ch:FindFirstChild("ChamGlow", true)
+			if gl then gl.Color = T.Accent end
+		end
+	end
+	for _, fn in ipairs(themeListeners) do fn() end
+end
+
+local function onTheme(fn) table.insert(themeListeners, fn) end
+
+applyThemeColors(0.76) -- purple
+
+local function tween(inst, t, props, style)
+	TweenService:Create(inst, TweenInfo.new(t, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+-- ===== LOOK =====
+local function applyLook()
+	for _, c in ipairs(Lighting:GetChildren()) do
+		if c:IsA("PostEffect") or c:IsA("Sky") or c:IsA("Atmosphere") then c:Destroy() end
+	end
+	Lighting.ClockTime = 15
+	Lighting.Brightness = 3
+	Lighting.FogStart = 150
+	Lighting.FogEnd = 700
+	Lighting.EnvironmentSpecularScale = 1
+
+	local sky = Instance.new("Sky", Lighting)
+	sky.StarCount = 0
+	sky.SunAngularSize = 0
+	sky.MoonAngularSize = 0
+	for _, f in ipairs({"SkyboxBk","SkyboxDn","SkyboxFt","SkyboxLf","SkyboxRt","SkyboxUp"}) do sky[f] = "" end
+
+	atm = Instance.new("Atmosphere", Lighting)
+	atm.Density = 0.5
+	atm.Offset = 0.2
+	atm.Glare = 1
+	atm.Haze = 2.5
+
+	cc = Instance.new("ColorCorrectionEffect", Lighting)
+	cc.Saturation = 0.2
+	cc.Contrast = 0.2
+
+	local bloom = Instance.new("BloomEffect", Lighting)
+	bloom.Intensity = 0.9
+	bloom.Size = 40
+	bloom.Threshold = 1
+
+	local rays = Instance.new("SunRaysEffect", Lighting)
+	rays.Intensity = 0.25
+
+	local dof = Instance.new("DepthOfFieldEffect", Lighting)
+	dof.FarIntensity = 0.15
+	dof.FocusDistance = 40
+	dof.InFocusRadius = 80
+end
+
+-- ===== SWIRL SKY =====
+local skyFolder
+local function makeSwirlSky()
+	skyFolder = Instance.new("Folder")
+	skyFolder.Name = "SwirlSky"
+	skyFolder.Parent = workspace
+	local anchors = {}
+
+	local function emitterPart(size, offset, dir)
+		local p = Instance.new("Part")
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch = true, false, false, false
+		p.Transparency = 1
+		p.Size = size
+		p.Parent = skyFolder
+		table.insert(anchors, {p, offset})
+		local function emitter(kind, rate, glow)
+			local e = Instance.new("ParticleEmitter")
+			e.LightEmission = glow and 0.7 or 0
+			e.LightInfluence = 0
+			e.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 90), NumberSequenceKeypoint.new(1, 170)})
+			e.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0.55),
+				NumberSequenceKeypoint.new(0.8, 0.55), NumberSequenceKeypoint.new(1, 1)})
+			e.Lifetime = NumberRange.new(18, 28)
+			e.Rate = rate
+			e.Speed = NumberRange.new(1, 4)
+			e.RotSpeed = NumberRange.new(-8, 8)
+			e.Rotation = NumberRange.new(0, 360)
+			e.SpreadAngle = Vector2.new(180, 180)
+			e.EmissionDirection = dir
+			e.Parent = p
+			table.insert(emitters, {e, kind})
+		end
+		emitter("main", 1.5, true)
+		emitter("light", 1, true)
+		emitter("dark", 0.8, false)
+	end
+
+	emitterPart(Vector3.new(500, 10, 500), Vector3.new(0, 110, 0), Enum.NormalId.Bottom)
+	local d = 230
+	emitterPart(Vector3.new(500, 120, 10), Vector3.new(0, 50, d), Enum.NormalId.Front)
+	emitterPart(Vector3.new(500, 120, 10), Vector3.new(0, 50, -d), Enum.NormalId.Back)
+	emitterPart(Vector3.new(10, 120, 500), Vector3.new(d, 50, 0), Enum.NormalId.Left)
+	emitterPart(Vector3.new(10, 120, 500), Vector3.new(-d, 50, 0), Enum.NormalId.Right)
+
+	RunService.RenderStepped:Connect(function()
+		local pos = cam.CFrame.Position
+		for _, a in ipairs(anchors) do
+			a[1].CFrame = CFrame.new(pos + a[2])
+		end
+	end)
+end
+
+local function setSky(on)
+	S.Sky = on
+	for _, e in ipairs(emitters) do e[1].Enabled = on end
+	if atm then atm.Density = on and 0.5 or 0.25 end
+end
+
+-- ===== FLOOR =====
+local function collectFloor()
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("BasePart") and d.Anchored and d.Size.X > 30 and d.Size.Z > 30 and d.Size.Y < 20
+			and not d:IsDescendantOf(skyFolder) then
+			floorParts[d] = {d.Material, d.Color, d.Reflectance}
+		end
+	end
+end
+
+local function setFloor(on)
+	S.Floor = on
+	for p, o in pairs(floorParts) do
+		if on then
+			p.Material, p.Color, p.Reflectance = Enum.Material.Glass, T.Floor, 0.45
+		else
+			p.Material, p.Color, p.Reflectance = o[1], o[2], o[3]
+		end
+	end
+end
+
+-- ===== EFFECTS =====
+local function floorHit(pos)
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = {player.Character}
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	return workspace:Raycast(pos + Vector3.new(0, 3, 0), Vector3.new(0, -60, 0), params)
+end
+
+local function flatRing(position, endSize, time, transparency)
+	local ring = Instance.new("Part")
+	ring.Shape = Enum.PartType.Cylinder
+	ring.Anchored, ring.CanCollide, ring.CanQuery, ring.CanTouch = true, false, false, false
+	ring.Material = Enum.Material.Neon
+	ring.Color = T.Light
+	ring.Transparency = transparency
+	ring.Size = Vector3.new(0.15, 1, 1)
+	ring.CFrame = CFrame.new(position + Vector3.new(0, 0.12, 0)) * CFrame.Angles(0, 0, math.rad(90))
+	ring.Parent = workspace
+	tween(ring, time, {Size = Vector3.new(0.15, endSize, endSize), Transparency = 1})
+	Debris:AddItem(ring, time + 0.1)
+end
+
+local function hitWave(pos)
+	local p = Instance.new("Part")
+	p.Shape = Enum.PartType.Ball
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch = true, false, false, false
+	p.Material = Enum.Material.Neon
+	p.Color = T.Accent
+	p.Transparency = 0.35
+	p.Size = Vector3.one
+	p.Position = pos
+	p.Parent = workspace
+	tween(p, 0.35, {Size = Vector3.one * CFG.HitWaveSize, Transparency = 1})
+	Debris:AddItem(p, 0.5)
+end
+
+local function groundWave(pos)
+	local hit = floorHit(pos)
+	if not hit then return end
+	flatRing(hit.Position, CFG.GroundWaveSize, 0.6, 0.35)
+	task.delay(0.12, function() flatRing(hit.Position, CFG.GroundWaveSize * 0.7, 0.5, 0.5) end)
+	for i = 1, CFG.DebrisCount do
+		local b = Instance.new("Part")
+		b.Size = Vector3.one * (0.4 + math.random() * 0.5)
+		b.Color = T.Accent
+		b.Material = Enum.Material.Neon
+		b.CanCollide = false
+		b.CFrame = CFrame.new(hit.Position + Vector3.new(0, 0.5, 0))
+		b.Parent = workspace
+		local a = math.rad(i * (360 / CFG.DebrisCount))
+		b.AssemblyLinearVelocity = Vector3.new(math.cos(a) * 22, 28 + math.random() * 12, math.sin(a) * 22)
+		b.AssemblyAngularVelocity = Vector3.new(math.random(-8, 8), math.random(-8, 8), math.random(-8, 8))
+		Debris:AddItem(b, 1.2)
+	end
+end
+
+local function fullHitEffect(pos)
+	hitWave(pos)
+	groundWave(pos)
+end
+
+task.spawn(function()
+	while true do
+		task.wait(CFG.RippleRate)
+		if S.Ripples then
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local hit = floorHit(root.Position + Vector3.new(math.random(-18, 18), 0, math.random(-18, 18)))
+				if hit then flatRing(hit.Position, 2 + math.random() * 2.5, 1.1, 0.6) end
+			end
+		end
+	end
+end)
+
+-- ===== CHAMS =====
+local function applyCham(char)
+	if not char then return end
+	for _, n in ipairs({"ChamHighlight", "ChamGlow"}) do
+		local old = char:FindFirstChild(n, true)
+		if old then old:Destroy() end
+	end
+	if not S.Chams then return end
+	local h = Instance.new("Highlight")
+	h.Name = "ChamHighlight"
+	h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	h.FillColor = T.Accent
+	h.FillTransparency = CFG.ChamFillTransparency
+	h.OutlineColor = T.Light
+	h.Parent = char
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if root then
+		local l = Instance.new("PointLight")
+		l.Name = "ChamGlow"
+		l.Color = T.Accent
+		l.Brightness = 3
+		l.Range = 14
+		l.Parent = root
+	end
+end
+
+local function refreshChams()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then applyCham(plr.Character) end
+	end
+end
+
+local function watchPlayer(plr)
+	if plr == player then return end
+	local function onChar(char)
+		applyCham(char)
+		local hum = char:WaitForChild("Humanoid", 5)
+		if not hum then return end
+		local last = hum.Health
+		hum.HealthChanged:Connect(function(hp)
+			if hp < last and S.HitFX then
+				local root = char:FindFirstChild("HumanoidRootPart")
+				if root then fullHitEffect(root.Position - Vector3.new(0, 2.5, 0)) end
+			end
+			last = hp
+		end)
+	end
+	plr.CharacterAdded:Connect(onChar)
+	if plr.Character then task.spawn(onChar, plr.Character) end
+end
+
+-- ===== LIQUID GLASS DARK PURPLE GUI =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "LiquidGlassPanel"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function corner(p, r) local c = Instance.new("UICorner", p) c.CornerRadius = UDim.new(0, r) return c end
+
+local PANEL_H = 538
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(300, 0)
+main.Position = UDim2.new(0.03, 0, 0.28, 0)
+main.BackgroundColor3 = Color3.fromRGB(28, 10, 52)
+main.BackgroundTransparency = 0.28
+main.BorderSizePixel = 0
+main.ClipsDescendants = true
+main.Parent = gui
+corner(main, 22)
+
+-- liquid sheen: diagonal gradient, brighter purple top-left -> deep dark bottom-right
+local sheen = Instance.new("UIGradient", main)
+sheen.Rotation = 55
+sheen.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(88, 40, 150)),
+	ColorSequenceKeypoint.new(0.45, Color3.fromRGB(38, 14, 72)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 5, 30)),
+})
+sheen.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.12),
+	NumberSequenceKeypoint.new(1, 0.4),
+})
+
+-- glass edge: bright rim top-left, faint bottom-right
+local stroke = Instance.new("UIStroke", main)
+stroke.Thickness = 1.5
+stroke.Color = Color3.new(1, 1, 1)
+local sg = Instance.new("UIGradient", stroke)
+sg.Rotation = 45
+sg.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.15),
+	NumberSequenceKeypoint.new(0.5, 0.85),
+	NumberSequenceKeypoint.new(1, 0.45),
+})
+onTheme(function()
+	sg.Color = ColorSequence.new(T.Light, T.Accent)
+end)
+
+-- top specular highlight (the "wet" glass shine)
+local shine = Instance.new("Frame", main)
+shine.Size = UDim2.new(1, -12, 0, 70)
+shine.Position = UDim2.fromOffset(6, 5)
+shine.BackgroundColor3 = Color3.new(1, 1, 1)
+shine.BorderSizePixel = 0
+shine.ZIndex = 1
+corner(shine, 18)
+local shg = Instance.new("UIGradient", shine)
+shg.Rotation = 90
+shg.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.86),
+	NumberSequenceKeypoint.new(1, 1),
+})
+
+-- title bar (drag handle)
+local title = Instance.new("TextButton", main)
+title.Size = UDim2.new(1, 0, 0, 48)
+title.BackgroundTransparency = 1
+title.Text = ""
+title.AutoButtonColor = false
+title.ZIndex = 3
+
+local titleText = Instance.new("TextLabel", title)
+titleText.Size = UDim2.new(1, -60, 1, 0)
+titleText.Position = UDim2.fromOffset(18, 0)
+titleText.BackgroundTransparency = 1
+titleText.Text = "Liquid Glass"
+titleText.Font = Enum.Font.GothamBold
+titleText.TextSize = 18
+titleText.TextXAlignment = Enum.TextXAlignment.Left
+titleText.TextColor3 = Color3.new(1, 1, 1)
+titleText.ZIndex = 3
+local tg = Instance.new("UIGradient", titleText)
+onTheme(function() tg.Color = ColorSequence.new(Color3.new(1, 1, 1), T.Light) end)
+
+local dot = Instance.new("Frame", title)
+dot.Size = UDim2.fromOffset(10, 10)
+dot.Position = UDim2.new(1, -28, 0.5, -5)
+dot.BorderSizePixel = 0
+dot.ZIndex = 3
+corner(dot, 5)
+onTheme(function() dot.BackgroundColor3 = T.Accent end)
+
+-- dragging
+do
+	local dragging, startPos, startInput
+	title.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging, startPos, startInput = true, main.Position, i.Position
+			i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - startInput
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+end
+
+local list = Instance.new("Frame", main)
+list.Size = UDim2.new(1, -28, 1, -60)
+list.Position = UDim2.fromOffset(14, 52)
+list.BackgroundTransparency = 1
+list.ZIndex = 2
+local layout = Instance.new("UIListLayout", list)
+layout.Padding = UDim.new(0, 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local order = 0
+local function glassRow(height)
+	order += 1
+	local r = Instance.new("Frame", list)
+	r.Size = UDim2.new(1, 0, 0, height)
+	r.BackgroundColor3 = Color3.new(1, 1, 1)
+	r.BackgroundTransparency = 0.93
+	r.BorderSizePixel = 0
+	r.LayoutOrder = order
+	r.ZIndex = 2
+	corner(r, 14)
+	local s = Instance.new("UIStroke", r)
+	s.Color = Color3.new(1, 1, 1)
+	s.Transparency = 0.88
+	return r
+end
+
+local function toggle(text, key, callback)
+	local row = glassRow(40)
+	local lbl = Instance.new("TextLabel", row)
+	lbl.Size = UDim2.new(1, -70, 1, 0)
+	lbl.Position = UDim2.fromOffset(14, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 14
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.fromRGB(235, 225, 255)
+	lbl.ZIndex = 3
+
+	local track = Instance.new("Frame", row)
+	track.Size = UDim2.fromOffset(44, 24)
+	track.Position = UDim2.new(1, -58, 0.5, -12)
+	track.BorderSizePixel = 0
+	track.ZIndex = 3
+	corner(track, 12)
+	local knob = Instance.new("Frame", track)
+	knob.Size = UDim2.fromOffset(18, 18)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.BorderSizePixel = 0
+	knob.ZIndex = 4
+	corner(knob, 9)
+
+	local function render(animate)
+		local on = S[key]
+		local goalPos = on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+		local goalCol = on and T.Accent or Color3.fromRGB(70, 55, 95)
+		if animate then
+			tween(knob, 0.25, {Position = goalPos}, Enum.EasingStyle.Back)
+			tween(track, 0.25, {BackgroundColor3 = goalCol})
+		else
+			knob.Position, track.BackgroundColor3 = goalPos, goalCol
+		end
+	end
+	render(false)
+	onTheme(function() render(false) end)
+
+	local btn = Instance.new("TextButton", row)
+	btn.Size = UDim2.fromScale(1, 1)
+	btn.BackgroundTransparency = 1
+	btn.Text = ""
+	btn.ZIndex = 5
+	btn.MouseButton1Click:Connect(function()
+		S[key] = not S[key]
+		render(true)
+		callback(S[key])
+	end)
+end
+
+toggle("Chams (through walls)", "Chams", function() refreshChams() end)
+toggle("Hit wave + ground wave", "HitFX", function() end)
+toggle("Floor ripples", "Ripples", function() end)
+toggle("Swirl sky", "Sky", function(on) setSky(on) end)
+toggle("Glossy floor", "Floor", function(on) setFloor(on) end)
+toggle("Aimbot (hold RMB)", "Aimbot", function() end)
+toggle("Silent aim", "SilentAim", function() end)
+
+-- color presets
+do
+	local row = glassRow(52)
+	local lbl = Instance.new("TextLabel", row)
+	lbl.Size = UDim2.new(0, 70, 1, 0)
+	lbl.Position = UDim2.fromOffset(14, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = "Color"
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 14
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.fromRGB(235, 225, 255)
+	lbl.ZIndex = 3
+
+	local presets = {0.76, 0.70, 0.85, 0.62} -- purple, violet, magenta, blue
+	for i, h in ipairs(presets) do
+		local sw = Instance.new("TextButton", row)
+		sw.Size = UDim2.fromOffset(26, 26)
+		sw.Position = UDim2.new(1, -(14 + (#presets - i + 1) * 34 - 8), 0.5, -13)
+		sw.Text = ""
+		sw.AutoButtonColor = false
+		sw.BackgroundColor3 = Color3.fromHSV(h, 0.65, 1)
+		sw.BorderSizePixel = 0
+		sw.ZIndex = 4
+		corner(sw, 13)
+		local st = Instance.new("UIStroke", sw)
+		st.Color = Color3.new(1, 1, 1)
+		st.Transparency = 0.5
+		sw.MouseEnter:Connect(function() tween(sw, 0.15, {Size = UDim2.fromOffset(30, 30), Position = sw.Position - UDim2.fromOffset(2, 2)}) end)
+		sw.MouseLeave:Connect(function() tween(sw, 0.15, {Size = UDim2.fromOffset(26, 26), Position = sw.Position + UDim2.fromOffset(2, 2)}) end)
+		sw.MouseButton1Click:Connect(function() setHue(h) end)
+	end
+end
+
+-- test button
+do
+	local row = glassRow(42)
+	local btn = Instance.new("TextButton", row)
+	btn.Size = UDim2.fromScale(1, 1)
+	btn.BackgroundTransparency = 1
+	btn.Text = "Test hit effect"
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.ZIndex = 4
+	btn.MouseButton1Click:Connect(function()
+		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		local pos = root and (root.Position + root.CFrame.LookVector * 14 - Vector3.new(0, 2.5, 0))
+		if pos then fullHitEffect(pos) end
+	end)
+	local g = Instance.new("UIGradient", row)
+	g.Rotation = 0
+	g.Transparency = NumberSequence.new(0.6, 0.85)
+	onTheme(function() g.Color = ColorSequence.new(T.Accent, Color3.fromHSV(T.Hue, 0.8, 0.5)) end)
+	row.BackgroundTransparency = 0.5
+end
+
+local hint = Instance.new("TextLabel", list)
+hint.Size = UDim2.new(1, 0, 0, 18)
+hint.LayoutOrder = 99
+hint.BackgroundTransparency = 1
+hint.Text = "K hide/show  ·  F effect  ·  RShift chams  ·  RMB aim"
+hint.Font = Enum.Font.Gotham
+hint.TextSize = 11
+hint.TextColor3 = Color3.fromRGB(190, 170, 230)
+hint.ZIndex = 3
+
+-- open animation
+tween(main, 0.5, {Size = UDim2.fromOffset(300, PANEL_H)}, Enum.EasingStyle.Back)
+
+local guiVisible = true
+local function setGuiVisible(v)
+	guiVisible = v
+	if v then
+		main.Visible = true
+		tween(main, 0.35, {Size = UDim2.fromOffset(300, PANEL_H)}, Enum.EasingStyle.Back)
+	else
+		tween(main, 0.25, {Size = UDim2.fromOffset(300, 0)})
+		task.delay(0.26, function() if not guiVisible then main.Visible = false end end)
+	end
+end
+
+-- ===== AIM ASSIST (aimbot + silent aim) =====
+local AIM = {
+	Part = "Head",          -- "Head" or "HumanoidRootPart"
+	FOV = 160,              -- pixels from the mouse
+	Smooth = 0.22,          -- 0..1, lower = softer snap
+	WallCheck = true,
+	TeamCheck = true,
+	Key = Enum.UserInputType.MouseButton2,
+}
+
+-- FOV circle
+local fov = Instance.new("Frame")
+fov.Name = "FOVCircle"
+fov.AnchorPoint = Vector2.new(0.5, 0.5)
+fov.Size = UDim2.fromOffset(AIM.FOV * 2, AIM.FOV * 2)
+fov.BackgroundTransparency = 1
+fov.ZIndex = 0
+fov.Visible = false
+fov.Parent = gui
+corner(fov, AIM.FOV)
+local fovStroke = Instance.new("UIStroke", fov)
+fovStroke.Thickness = 1.5
+fovStroke.Transparency = 0.4
+onTheme(function() fovStroke.Color = T.Accent end)
+
+local function visible(part, char)
+	if not AIM.WallCheck then return true end
+	local p = RaycastParams.new()
+	p.FilterType = Enum.RaycastFilterType.Exclude
+	p.FilterDescendantsInstances = {player.Character, char}
+	return workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, p) == nil
+end
+
+local function getTarget()
+	local mouse = UIS:GetMouseLocation()
+	local best, bestDist = nil, AIM.FOV
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and not (AIM.TeamCheck and player.Team and plr.Team == player.Team) then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local part = char and char:FindFirstChild(AIM.Part)
+			if hum and hum.Health > 0 and part then
+				local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+				if onScreen then
+					local d = (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
+					if d < bestDist and visible(part, char) then
+						best, bestDist = part, d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- Aimbot: smooth camera lock while holding the key
+RunService:BindToRenderStep("AimAssist", Enum.RenderPriority.Camera.Value + 1, function()
+	local m = UIS:GetMouseLocation()
+	fov.Position = UDim2.fromOffset(m.X, m.Y)
+	fov.Visible = S.Aimbot or S.SilentAim
+	if S.Aimbot and UIS:IsMouseButtonPressed(AIM.Key) then
+		local t = getTarget()
+		if t then
+			cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, t.Position), AIM.Smooth)
+		end
+	end
+end)
+
+-- Silent aim: your weapon script calls this to bend the shot, camera never moves
+-- In your gun LocalScript:
+--   local dir = mouse.UnitRay.Direction
+--   if _G.AimAssist then dir = _G.AimAssist.GetDirection(muzzle.Position, dir) end
+--   ShootRemote:FireServer(muzzle.Position, dir)
+-- And validate on the server (origin near the character, cap the angle, raycast server-side).
+_G.AimAssist = {
+	GetDirection = function(origin, fallbackDir)
+		if not S.SilentAim then return fallbackDir end
+		local t = getTarget()
+		if t then return (t.Position - origin).Unit end
+		return fallbackDir
+	end,
+}
+
+-- ===== INPUT =====
+UIS.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == CFG.ChamsKey then
+		S.Chams = not S.Chams
+		refreshChams()
+	elseif input.KeyCode == CFG.DemoKey then
+		local m = player:GetMouse()
+		if m.Hit then fullHitEffect(m.Hit.Position) end
+	elseif input.KeyCode == CFG.GuiKey then
+		setGuiVisible(not guiVisible)
+	end
+end)
+
+-- ===== BOOT =====
+applyLook()
+makeSwirlSky()
+collectFloor()
+setHue(0.76)
+setFloor(true)
+for _, plr in ipairs(Players:GetPlayers()) do watchPlayer(plr) end
+Players.PlayerAdded:Connect(watchPlayer)
