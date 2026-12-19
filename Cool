@@ -704,3 +704,4 @@ setHue(0.76)
 setFloor(true)
 for _, plr in ipairs(Players:GetPlayers()) do watchPlayer(plr) end
 Players.PlayerAdded:Connect(watchPlayer)
+end
