@@ -1,9 +1,3 @@
--- StarterPlayer > StarterPlayerScripts (LocalScript)
--- Purple world: chams, swirl sky, glossy floor, hit wave + ground wave
--- + Liquid Glass Dark Purple control panel (drag the title, press K to hide/show)
--- + Aim assist (Aimbot + Silent Aim hook)
--- TIP: Lighting > Technology = Future in Studio for the best reflections
-
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
